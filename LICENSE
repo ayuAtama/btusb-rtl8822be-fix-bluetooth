@@ -1,0 +1,12 @@
+The driver source patched and built by this repository
+(drivers/bluetooth/btusb.c and its sibling headers) originates from the
+Linux kernel and is licensed under:
+
+    SPDX-License-Identifier: GPL-2.0-only
+
+The Linux kernel is (C) Linus Torvalds and contributors.
+Full license text: https://www.kernel.org/doc/html/latest/process/license-rules/gpl-2.0.html
+or the COPYING file of any kernel source tree.
+
+Patch, scripts and documentation in this repository are provided under the
+same GPL-2.0-only license.

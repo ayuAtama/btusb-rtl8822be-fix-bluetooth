@@ -1,0 +1,73 @@
+# Bug report draft — copy into kernel Bugzilla
+
+URL: https://bugzilla.kernel.org/enter_bug.cgi?product=Drivers
+Component: Bluetooth
+Severity: normal
+Hardware: All (seen on x86-64, ASUS FX505DT)
+Kernel version: 6.x and 7.x (all tested; IDs missing since at least v6.6)
+
+---
+
+Subject: btusb missing all RTL8822BE OEM USB IDs -> no firmware download,
+HCI init fails with "Opcode 0x0c77 failed: -56"
+
+Body:
+
+My ASUS FX505DT has an IMC Networks RTL8822BE combo card whose Bluetooth
+side enumerates as USB 13d3:3537 ("IMC Networks Bluetooth Radio").
+Bluetooth never works on stock kernels: bluetoothd reports "No default
+controller available" and dmesg shows:
+
+    Bluetooth: hci0: Opcode 0x0c77 failed: -56
+
+Root cause: drivers/bluetooth/btusb.c contains BTUSB_REALTEK entries for
+many Realtek cards but NONE of the RTL8822BE OEM IDs documented in the
+vendor INF (13d3:3526/3531/3536/3537/3545, 04ca:4004, 04c5:15d7,
+0b05:185c/1865, 0bda:b023/b822). Verified absent in v6.6 through master.
+
+The device therefore matches only the generic USB class entry, so the
+BTUSB_REALTEK path is skipped and btrtl firmware download never happens.
+The chip runs from ROM, which advertises Sync Train support (LMP feature)
+but rejects HCI_OP_READ_SYNC_TRAIN_PARAMS (0x0c77) with "Unknown Command"
+(-> -EBADRQC), and hci_init aborts, leaving the adapter DOWN forever.
+
+After adding the missing entries with .driver_info = BTUSB_REALTEK |
+BTUSB_WIDEBAND_SPEECH, btrtl loads rtl_bt/rtl8822b_fw.bin +
+rtl8822b_config.bin and the adapter works immediately:
+
+    Bluetooth: hci0: RTL: examining hci_ver=07 ... lmp_subver=8822
+    Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_fw.bin
+    Bluetooth: hci0: RTL: fw version 0xab6b705c
+
+Suggested fix (tested): restore these entries to the ID table next to the
+existing 8822BE/8822CE block:
+
+	{ USB_DEVICE(0x13d3, 0x3526), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x13d3, 0x3531), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x13d3, 0x3536), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x13d3, 0x3537), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x13d3, 0x3545), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x04ca, 0x4004), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x04c5, 0x15d7), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x0b05, 0x185c), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x0b05, 0x1865), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x0bda, 0xb023), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+	{ USB_DEVICE(0x0bda, 0xb822), .driver_info = BTUSB_REALTEK |
+						     BTUSB_WIDEBAND_SPEECH },
+
+Attachments: full `sudo dmesg`, `lsusb -v -d 13d3:3537` output.
+
+---
+
+Tip: also CC linux-bluetooth@vger.kernel.org (git send-email style patch
+to bluetooth-devel works even better than Bugzilla alone).
