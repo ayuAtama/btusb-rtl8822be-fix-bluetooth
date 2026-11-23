@@ -15,6 +15,7 @@ BTUSB_SOURCE_BASE ?=
 BTUSB_SOURCE_REF ?=
 
 SRCS  := btusb.c btintel.h btbcm.h btrtl.h btmtk.h
+PATCHES := files/rtl8822be-oem-ids.patch files/rtl8822be-ryzen-wakeup.patch
 STAMP := .sources-prepared
 SOURCE_INFO := .source-ref
 
@@ -32,7 +33,7 @@ $(SRCS): $(STAMP)
 
 prepare: $(STAMP)
 
-$(STAMP): files/rtl8822be-oem-ids.patch
+$(STAMP): $(PATCHES)
 	@set -e; \
 	rel=$$( $(MAKE) --no-print-directory -s -C $(KDIR) kernelversion ); \
 	maj=$$( echo "$$rel" | cut -d. -f1 ); \
@@ -74,11 +75,13 @@ $(STAMP): files/rtl8822be-oem-ids.patch
 	printf '%s|%s\n' "$$base" "$$sel" > "$(SOURCE_INFO)"; \
 	rm -f ".btusb.c.fetch"; \
 	if grep -q 'USB_DEVICE(0x13d3, 0x3537)' btusb.c; then \
-		echo "==> RTL8822BE OEM IDs already present upstream; nothing to patch."; \
+		echo "==> RTL8822BE OEM IDs already present upstream; ID patch skipped."; \
 	else \
 		echo "==> Restoring missing RTL8822BE OEM USB IDs"; \
 		patch --forward --silent -p3 --fuzz=3 < files/rtl8822be-oem-ids.patch; \
 	fi; \
+	echo "==> Applying RTL8822BE Ryzen remote-wakeup quirk"; \
+	patch --forward --silent -p3 --fuzz=3 < files/rtl8822be-ryzen-wakeup.patch; \
 	grep -q 'USB_DEVICE(0x13d3, 0x3537)' btusb.c || { \
 		echo "ERROR: patch did not apply — upstream table may have changed."; exit 1; }; \
 	touch $@

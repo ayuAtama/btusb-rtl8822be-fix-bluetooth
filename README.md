@@ -9,6 +9,9 @@ Version `1.1` also fixes a second failure mode seen after kernel updates: the
 driver must be built from the **exact source used by the installed kernel**,
 not from a moving upstream branch tip.
 
+Version `1.2` adds a targeted Ryzen remote-wakeup quirk for RTL8822BE OEM IDs
+after live validation showed the adapter dying on S3 resume.
+
 ---
 
 ## TL;DR
@@ -20,9 +23,9 @@ sudo ./install.sh --dkms
 
 Then toggle Bluetooth on or run `bluetoothctl power on`.
 
-If Bluetooth worked for about a minute and then disappeared after a kernel
-update, use `1.1+`; older builds could silently use source from a different
-kernel point release.
+If Bluetooth worked briefly and then disappeared after a kernel update or S3
+resume, use `1.2+`; older builds could silently use source from a different
+kernel point release and did not disable broken RTL8822BE remote wakeup.
 
 ---
 
@@ -49,9 +52,9 @@ sudo dmesg | grep -iE 'hci0|btusb'
 ### Post-update disconnect regression
 
 - Firmware loads and Bluetooth works briefly.
-- A Bluetooth keyboard/headset may connect.
-- After roughly one minute the adapter disappears from `hciconfig` and
-  `bluetoothctl`.
+- A Bluetooth keyboard/headset may connect, or the laptop may enter S3 suspend.
+- The adapter then disappears from `hciconfig` and `bluetoothctl` and stays
+  absent until the USB device or laptop is power-cycled.
 - Kernel log shows an initial successful firmware load, then USB
   disconnect/re-enumeration and Realtek firmware failures:
 
@@ -126,6 +129,25 @@ chosen source base and ref are printed during build and stored in
 
 The generated `btusb.c` is ignored by git and must not be edited directly.
 Permanent fixes belong in `files/*.patch` plus build logic.
+
+### 3. Why version `1.2` exists
+
+Live validation of `1.1` on `7.0.0-43-generic` showed a clean firmware load at
+boot, followed by `PM: suspend entry (deep)` and, on resume, repeated
+`usb 1-4: device descriptor read/64, error -71`, `device not accepting address`,
+and `unable to enumerate USB device`. The RTL8822BE Bluetooth USB device then no
+longer appeared in `lsusb`.
+
+Ubuntu `7.0.0-43` added a `BTUSB_WAKEUP_BROKEN` flag for adapters whose remote
+wakeup can leave the USB interface completely unresponsive until a power cycle,
+but upstream only applies it to two MediaTek IDs on Ryzen. The ASUS FX505DT is a
+Ryzen laptop and the RTL8822BE is a direct child of the xHCI root hub, so version
+`1.2` applies the same quirk to the restored RTL8822BE OEM IDs and disables USB
+wakeup capability for that device.
+
+This is a device-specific suspend/wakeup quirk, not a blanket autosuspend-only
+workaround. Bluetooth wake-from-suspend for this adapter is intentionally
+disabled because that wakeup path is the observed trigger.
 
 ---
 

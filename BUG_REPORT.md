@@ -80,7 +80,8 @@ Bluetooth: hci0: RTL: cfg_sz 14, total sz 20270
 Bluetooth: hci0: RTL: fw version 0xab6b705c
 ```
 
-- Failure after a short working period, often after a Bluetooth device connects:
+- Failure after a short working period, often after a Bluetooth device connects
+  or after S3 suspend/resume:
 
 ```text
 usb 1-4: USB disconnect, device number 4
@@ -92,6 +93,19 @@ Bluetooth: hci0: Opcode 0x0c77 failed: -56
 No default controller available
 ```
 
+- Live `1.1` test on `7.0.0-43-generic` reproduced the failure specifically on
+  resume:
+
+```text
+PM: suspend entry (deep)
+PM: Waking up from system sleep state S3
+usb 1-4: reset full-speed USB device number 3 using xhci_hcd
+usb 1-4: device descriptor read/64, error -71
+usb 1-4: device not accepting address 3, error -71
+usb usb1-port4: attempt power cycle
+usb usb1-port4: unable to enumerate USB device
+```
+
 - Exact-source comparison between Ubuntu `7.0.0-38` and `7.0.0-43` shows
   relevant changes in `drivers/bluetooth/btusb.c`, `drivers/bluetooth/btrtl.c`,
   `net/bluetooth/hci_core.c`, `net/bluetooth/hci_sync.c`,
@@ -100,6 +114,10 @@ No default controller available
 - Fix in `btusb-rtl8822be-fix/1.1`: build from the exact Ubuntu HWE git source
   selected from `/proc/version_signature` instead of the moving upstream stable
   branch, then apply the USB ID patch to that source.
+- Fix in `btusb-rtl8822be-fix/1.2`: set `BTUSB_WAKEUP_BROKEN` and disable USB
+  wakeup capability for the restored RTL8822BE OEM IDs when the adapter is a
+  direct child of a Ryzen root hub, matching the quirk Ubuntu `7.0.0-43` added
+  for MediaTek adapters with the same power-cycle-only failure mode.
 
 Attachments: full `sudo dmesg`, `lsusb -v -d 13d3:3537` output.
 

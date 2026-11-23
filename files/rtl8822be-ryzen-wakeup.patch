@@ -1,0 +1,43 @@
+--- a/drivers/bluetooth/btusb.c
++++ b/drivers/bluetooth/btusb.c
+@@ -986,6 +986,26 @@
+ #define BTUSB_WAKEUP_BROKEN	18
+ #define BTUSB_RESET		19
+ 
++static bool btusb_is_rtl8822be_oem(const struct usb_device_id *id)
++{
++	switch (id->idVendor) {
++	case 0x13d3:
++		return id->idProduct == 0x3526 || id->idProduct == 0x3531 ||
++		       id->idProduct == 0x3536 || id->idProduct == 0x3537 ||
++		       id->idProduct == 0x3545;
++	case 0x0bda:
++		return id->idProduct == 0xb023 || id->idProduct == 0xb822;
++	case 0x0b05:
++		return id->idProduct == 0x185c || id->idProduct == 0x1865;
++	case 0x04ca:
++		return id->idProduct == 0x4004;
++	case 0x04c5:
++		return id->idProduct == 0x15d7;
++	default:
++		return false;
++	}
++}
++
+ struct btusb_data {
+ 	struct hci_dev       *hdev;
+ 	struct usb_device    *udev;
+@@ -4467,6 +4487,13 @@
+ 		/* Realtek devices need to set remote wakeup on auto-suspend */
+ 		set_bit(BTUSB_WAKEUP_AUTOSUSPEND, &data->flags);
+ 		set_bit(BTUSB_USE_ALT3_FOR_WBS, &data->flags);
++
++		if (platform_is_ryzen() &&
++		    is_direct_child_of_root_hub(data->udev) &&
++		    btusb_is_rtl8822be_oem(id)) {
++			set_bit(BTUSB_WAKEUP_BROKEN, &data->flags);
++			device_set_wakeup_capable(&data->udev->dev, false);
++		}
+ 	}
+ 
+ 	if (id->driver_info & BTUSB_ACTIONS_SEMI) {
