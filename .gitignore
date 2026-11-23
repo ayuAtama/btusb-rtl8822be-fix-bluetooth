@@ -4,11 +4,17 @@ btintel.h
 btbcm.h
 btrtl.h
 btmtk.h
+.sources-prepared
+.source-ref
+.btusb.c.fetch
 *.o
 *.ko
 *.mod
 *.mod.c
 *.cmd
+*.orig
+*.rej
 .tmp_versions/
 Module.symvers
+modules.order
 Modules.order

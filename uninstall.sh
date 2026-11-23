@@ -4,7 +4,7 @@
 set -euo pipefail
 
 DKMSNAME="btusb-rtl8822be-fix"
-DKMSVER="1.0"
+DKMSVER="1.1"
 KVER="$(uname -r)"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }

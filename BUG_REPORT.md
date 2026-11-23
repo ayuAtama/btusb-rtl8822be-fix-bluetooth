@@ -65,6 +65,42 @@ existing 8822BE/8822CE block:
 	{ USB_DEVICE(0x0bda, 0xb822), .driver_info = BTUSB_REALTEK |
 						     BTUSB_WIDEBAND_SPEECH },
 
+7.0.0-43 regression evidence:
+- Good kernel: `7.0.0-38-generic`
+- Bad kernel: `7.0.0-43-generic`
+- DKMS module from the original repo build: `btusb-rtl8822be-fix/1.0`,
+  with `btusb.c` generated from the moving `linux-7.0.y` branch instead of the
+  exact Ubuntu HWE source.
+- Initial firmware load succeeds on `7.0.0-43-generic`:
+
+```text
+Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_fw.bin
+Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_config.bin
+Bluetooth: hci0: RTL: cfg_sz 14, total sz 20270
+Bluetooth: hci0: RTL: fw version 0xab6b705c
+```
+
+- Failure after a short working period, often after a Bluetooth device connects:
+
+```text
+usb 1-4: USB disconnect, device number 4
+Bluetooth: hci0: RTL: RTL: Read reg16 failed (-19)
+Bluetooth: hci0: unexpected event for opcode 0xfc61
+Bluetooth: hci0: RTL: download fw command failed (-71)
+device descriptor read/64, error -71
+Bluetooth: hci0: Opcode 0x0c77 failed: -56
+No default controller available
+```
+
+- Exact-source comparison between Ubuntu `7.0.0-38` and `7.0.0-43` shows
+  relevant changes in `drivers/bluetooth/btusb.c`, `drivers/bluetooth/btrtl.c`,
+  `net/bluetooth/hci_core.c`, `net/bluetooth/hci_sync.c`,
+  `net/bluetooth/hci_conn.c`, `include/net/bluetooth/hci.h` and
+  `include/net/bluetooth/hci_core.h`.
+- Fix in `btusb-rtl8822be-fix/1.1`: build from the exact Ubuntu HWE git source
+  selected from `/proc/version_signature` instead of the moving upstream stable
+  branch, then apply the USB ID patch to that source.
+
 Attachments: full `sudo dmesg`, `lsusb -v -d 13d3:3537` output.
 
 ---

@@ -14,7 +14,7 @@ KVER="$(uname -r)"
 KDIR="/lib/modules/${KVER}/build"
 MODSRC="/lib/modules/${KVER}/updates/btusb-rtl8822be-fix"
 DKMSNAME="btusb-rtl8822be-fix"
-DKMSVER="1.0"
+DKMSVER="1.1"
 
 msg()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*"; }
