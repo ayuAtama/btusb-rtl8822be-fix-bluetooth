@@ -1,4 +1,4 @@
-# Bug report draft — copy into kernel Bugzilla
+# Bug report draft - copy into kernel Bugzilla
 
 URL: https://bugzilla.kernel.org/enter_bug.cgi?product=Drivers
 Component: Bluetooth
@@ -65,61 +65,138 @@ existing 8822BE/8822CE block:
 	{ USB_DEVICE(0x0bda, 0xb822), .driver_info = BTUSB_REALTEK |
 						     BTUSB_WIDEBAND_SPEECH },
 
-7.0.0-43 regression evidence:
-- Good kernel: `7.0.0-38-generic`
-- Bad kernel: `7.0.0-43-generic`
-- DKMS module from the original repo build: `btusb-rtl8822be-fix/1.0`,
-  with `btusb.c` generated from the moving `linux-7.0.y` branch instead of the
-  exact Ubuntu HWE source.
-- Initial firmware load succeeds on `7.0.0-43-generic`:
+---
 
-```text
-Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_fw.bin
-Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_config.bin
-Bluetooth: hci0: RTL: cfg_sz 14, total sz 20270
-Bluetooth: hci0: RTL: fw version 0xab6b705c
-```
+## Secondary regression on 7.0.0-43-generic
 
-- Failure after a short working period, often after a Bluetooth device connects
-  or after S3 suspend/resume:
+After the IDs are restored, the adapter can initialize and then disconnect.
+This is a separate issue from the missing IDs and is documented here because
+the same hardware is involved.
 
-```text
-usb 1-4: USB disconnect, device number 4
-Bluetooth: hci0: RTL: RTL: Read reg16 failed (-19)
-Bluetooth: hci0: unexpected event for opcode 0xfc61
-Bluetooth: hci0: RTL: download fw command failed (-71)
-device descriptor read/64, error -71
-Bluetooth: hci0: Opcode 0x0c77 failed: -56
-No default controller available
-```
+### Good vs bad kernel
 
-- Live `1.1` test on `7.0.0-43-generic` reproduced the failure specifically on
-  resume:
+- Good kernel: 7.0.0-38-generic
+- Bad kernel: 7.0.0-43-generic
+- Working out-of-tree build on 7.0.0-38: btusb-rtl8822be-fix/1.0, built from
+  the upstream linux-7.0.y stable source plus the OEM ID patch.
 
-```text
-PM: suspend entry (deep)
-PM: Waking up from system sleep state S3
-usb 1-4: reset full-speed USB device number 3 using xhci_hcd
-usb 1-4: device descriptor read/64, error -71
-usb 1-4: device not accepting address 3, error -71
-usb usb1-port4: attempt power cycle
-usb usb1-port4: unable to enumerate USB device
-```
+Initial firmware load succeeds on 7.0.0-43-generic:
 
-- Exact-source comparison between Ubuntu `7.0.0-38` and `7.0.0-43` shows
-  relevant changes in `drivers/bluetooth/btusb.c`, `drivers/bluetooth/btrtl.c`,
-  `net/bluetooth/hci_core.c`, `net/bluetooth/hci_sync.c`,
-  `net/bluetooth/hci_conn.c`, `include/net/bluetooth/hci.h` and
-  `include/net/bluetooth/hci_core.h`.
-- Fix in `btusb-rtl8822be-fix/1.1`: build from the exact Ubuntu HWE git source
-  selected from `/proc/version_signature` instead of the moving upstream stable
-  branch, then apply the USB ID patch to that source.
-- Fix in `btusb-rtl8822be-fix/1.2`: set `BTUSB_WAKEUP_BROKEN` and disable USB
-  wakeup capability for the restored RTL8822BE OEM IDs when the adapter is a
-  direct child of a Ryzen root hub, matching the quirk Ubuntu `7.0.0-43` added
-  for MediaTek adapters with the same power-cycle-only failure mode.
+    Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_fw.bin
+    Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_config.bin
+    Bluetooth: hci0: RTL: cfg_sz 14, total sz 20270
+    Bluetooth: hci0: RTL: fw version 0xab6b705c
 
-Attachments: full `sudo dmesg`, `lsusb -v -d 13d3:3537` output.
+Failure after a short working period, often after a Bluetooth device connects
+or after S3 suspend/resume:
+
+    usb 1-4: USB disconnect, device number 4
+    Bluetooth: hci0: RTL: RTL: Read reg16 failed (-19)
+    Bluetooth: hci0: unexpected event for opcode 0xfc61
+    Bluetooth: hci0: RTL: download fw command failed (-71)
+    device descriptor read/64, error -71
+    Bluetooth: hci0: Opcode 0x0c77 failed: -56
+    No default controller available
+
+### Source differences
+
+Exact-source comparison between Ubuntu 7.0.0-38 and 7.0.0-43 shows relevant
+changes in drivers/bluetooth/btusb.c, drivers/bluetooth/btrtl.c,
+net/bluetooth/hci_core.c, net/bluetooth/hci_sync.c, net/bluetooth/hci_conn.c,
+include/net/bluetooth/hci.h, and include/net/bluetooth/hci_core.h.
+
+The Ubuntu 7.0.0-43 btusb.c contains reset/wakeup commits that are absent from
+upstream linux-7.0.y, including:
+
+- BTUSB_RESET tracking
+- BTUSB_WAKEUP_BROKEN for selected adapters
+- autosuspend get/put balancing in the reset path
+- a btusb_suspend() -EBUSY wakeup workaround
+
+### Version tests
+
+1.1 - exact Ubuntu HWE ref selected from /proc/version_signature, plus the OEM
+ID patch. On 7.0.0-43 the adapter dropped after a few minutes.
+
+1.2 - 1.1 plus a Ryzen wakeup quirk for the RTL8822BE OEM IDs: set
+BTUSB_WAKEUP_BROKEN and disabled USB wakeup capability for direct root-hub
+children. The adapter still dropped during normal use, so the wakeup path was
+not the whole cause.
+
+1.3 - exact Ubuntu applied/7.0.0-43.43_24.04.1 source plus the OEM ID patch and
+enable_autosuspend=0. Firmware initialized, then the USB device vanished after
+roughly three minutes and re-enumerated with error -71. Rejected.
+
+1.4 - upstream linux-7.0.y source plus the OEM ID patch and
+enable_autosuspend=0. This was the best result on 7.0.0-43: the adapter stayed
+up for roughly 20-34 minutes instead of 3 minutes, then sometimes reset.
+
+Validated 1.4 module on 7.0.0-43-generic:
+
+    vermagic: 7.0.0-43-generic
+    srcversion: 3F30B743BB862902A69938C
+
+### Remaining coexistence evidence
+
+After 1.4, one reset was preceded by:
+
+    rtw88_8822be 0000:04:00.0: coex request time out
+    usb 1-4: USB disconnect, device number 2
+
+The Wi-Fi half also logged:
+
+    rtw88_8822be 0000:04:00.0: firmware failed to leave lps state
+
+This points at RTL8822B firmware, xHCI, or Wi-Fi/Bluetooth coexistence rather
+than only the out-of-tree btusb source. Power-management mitigations were
+tested:
+
+- options rtw88_core disable_lps_deep=Y
+- options rtw88_pci disable_aspm=Y
+- usbcore.autosuspend=-1 and pcie_aspm=off on the kernel command line
+- runtime PM disabled for the BT xHCI and Wi-Fi PCI devices
+- NetworkManager wifi.powersave=2 and iw power_save off
+
+In testing these reduced symptoms but did not eliminate a later reset. The
+adapter still occasionally required manual reconnection with an internal
+keyboard/mouse.
+
+### rfkill soft block
+
+Separately, a login-time soft block can look like a driver failure. After a
+reboot with 1.2/1.4 installed, the adapter was present but BlueZ reported
+Powered: no:
+
+    1: hci0: Bluetooth
+        Soft blocked: yes
+        Hard blocked: no
+
+bluetoothctl power on failed with org.bluez.Error.Failed until:
+
+    sudo rfkill unblock bluetooth
+    bluetoothctl power on
+
+After unblocking and powering on, the controller works. This state should be
+checked before attributing a no-auto-connect symptom to the driver.
+
+### Bluetooth timeout configuration
+
+User Bluetooth timeout configuration was checked and is not causal. In
+/etc/bluetooth/input.conf, IdleTimeout=0 is the documented default for no idle
+timeout. In /etc/bluetooth/main.conf, the discoverable/pairable, supervision,
+page, temporary, auto-connect, and resume-delay timeout entries were commented
+out, and AutoEnable=true was already the default.
+
+### Current recommendation
+
+- Use btusb-rtl8822be-fix/1.4 on 7.0.0-43-generic.
+- Keep 7.0.0-38-generic with 1.0 installed as the reliable fallback.
+- Treat the remaining resets as unresolved; they may need a distro/upstream
+  kernel, rtw88, or firmware fix rather than another btusb patch.
+
+Attachments: full sudo dmesg from good and bad kernels, lsusb -v -d 13d3:3537,
+journalctl -b -k from the 1.1, 1.2, 1.3, and 1.4 tests, and the source diff of
+btusb.c between Ubuntu 7.0.0-38/43 and upstream linux-7.0.y.
 
 ---
 

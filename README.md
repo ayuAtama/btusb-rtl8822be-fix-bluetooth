@@ -1,31 +1,56 @@
 # btusb-rtl8822be-fix
 
 Fix for Realtek RTL8822BE Bluetooth combo cards whose Bluetooth half is sold
-under OEM USB IDs that upstream `btusb` did not carry in its device table.
+under OEM USB IDs that upstream `btusb` does not carry in its device table.
 Tested on an ASUS FX505DT (`13d3:3537`) running Ubuntu/Linux Mint with the
 `7.0.0` HWE kernel series.
 
-Version `1.1` also fixes a second failure mode seen after kernel updates: the
-driver must be built from the **exact source used by the installed kernel**,
-not from a moving upstream branch tip.
+The project exists because the stock driver on these machines never loads the
+Realtek firmware: the adapter binds through the generic USB Bluetooth class
+match, `BTUSB_REALTEK` is not set, and HCI initialization fails. Restoring the
+missing IDs makes firmware download work. A second, harder problem appears on
+some newer kernels: the adapter initializes, runs for a while, and then drops
+off the USB bus.
 
-Version `1.2` adds a targeted Ryzen remote-wakeup quirk for RTL8822BE OEM IDs
-after live validation showed the adapter dying on S3 resume.
+## Current status
 
----
+| Version | Source used | Result on `7.0.0-43-generic` |
+| ------- | ----------- | ---------------------------- |
+| `1.0` | upstream `linux-<maj>.<min>.y` | works on `7.0.0-30/34/38`; drops on `7.0.0-43` |
+| `1.1` | exact Ubuntu HWE ref / fallback branch | drops after a few minutes |
+| `1.2` | `1.1` + Ryzen wakeup quirk | still drops during normal use |
+| `1.3` | exact Ubuntu `7.0.0-43` source | firmware loads, drops in about 3 minutes; rejected |
+| `1.4` | upstream `linux-7.0.y` + OEM IDs | best 43 result, about 20-34 minutes before a possible reset |
+
+`1.4` is the latest version and is the recommended build for `7.0.0-43`.
+It is an improvement, not a complete cure. On the test machine the adapter still
+eventually reset, sometimes preceded by:
+
+```text
+rtw88_8822be 0000:04:00.0: coex request time out
+usb 1-4: USB disconnect, device number N
+```
+
+If you need a machine that stays connected for hours, the most reliable
+configuration found so far is the last known-good kernel (`7.0.0-38-generic`)
+with `1.0`. If you must stay on `7.0.0-43`, install `1.4` and optionally apply
+the power-management mitigations in this repo.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## TL;DR
 
 ```bash
-git clone <this-repo> && cd btusb-rtl8822be-fix
+git clone <this-repo> && cd btusb-rtl8822be-fix-bluetooth
 sudo ./install.sh --dkms
+rfkill list
+sudo rfkill unblock bluetooth
+bluetoothctl power on
 ```
 
-Then toggle Bluetooth on or run `bluetoothctl power on`.
-
-If Bluetooth worked briefly and then disappeared after a kernel update or S3
-resume, use `1.2+`; older builds could silently use source from a different
-kernel point release and did not disable broken RTL8822BE remote wakeup.
+If Bluetooth works briefly and then disappears, first check `rfkill` and then
+read [Known limitations](#known-limitations). The remaining resets are not
+fixed by Bluetooth timeout settings.
 
 ---
 
@@ -51,25 +76,45 @@ sudo dmesg | grep -iE 'hci0|btusb'
 
 ### Post-update disconnect regression
 
-- Firmware loads and Bluetooth works briefly.
-- A Bluetooth keyboard/headset may connect, or the laptop may enter S3 suspend.
-- The adapter then disappears from `hciconfig` and `bluetoothctl` and stays
-  absent until the USB device or laptop is power-cycled.
-- Kernel log shows an initial successful firmware load, then USB
-  disconnect/re-enumeration and Realtek firmware failures:
+- Firmware loads and Bluetooth works for a while.
+- A keyboard, mouse, or headset connects normally.
+- Later the adapter disappears from `hciconfig`, `lsusb`, and `bluetoothctl`.
+- It may re-enumerate repeatedly and fail with USB errors.
+- Kernel log shows a successful Realtek init followed by disconnect:
 
 ```text
 Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_fw.bin
+Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_config.bin
 Bluetooth: hci0: RTL: fw version 0xab6b705c
 usb 1-4: USB disconnect, device number 4
 Bluetooth: hci0: RTL: RTL: Read reg16 failed (-19)
 Bluetooth: hci0: unexpected event for opcode 0xfc61
 Bluetooth: hci0: RTL: download fw command failed (-71)
+Bluetooth: hci0: command tx timeout
+Bluetooth: hci0: Resetting usb device.
 ```
 
 This is **not** the original missing-ID bug. The IDs are present and firmware
-download initially succeeds. It is a kernel/source mismatch or a new kernel
-regression that must be diagnosed against the exact kernel source.
+download succeeds. It is a kernel-source, reset, wakeup, or coexistence issue.
+Version `1.4` reduces the frequency but does not eliminate it on every machine.
+
+### Soft-blocked controller at login
+
+A separate failure can look like a driver crash:
+
+- The USB adapter is present in `lsusb -d 13d3:3537`.
+- `bluetoothctl show` reports the controller with `Powered: no`.
+- `rfkill list` shows `hci0` with `Soft blocked: yes` and `Hard blocked: no`.
+- `bluetoothctl power on` fails with `org.bluez.Error.Failed`.
+- Paired keyboard/mouse do not reconnect at the login screen.
+
+This is BlueZ/rfkill state, not a missing firmware or USB ID problem. Clear it
+with:
+
+```bash
+sudo rfkill unblock bluetooth
+bluetoothctl power on
+```
 
 ---
 
@@ -78,13 +123,13 @@ regression that must be diagnosed against the exact kernel source.
 ### 1. Why the original fix exists
 
 The RTL8822BE combo card exposes its Bluetooth half as USB `13d3:3537`
-(`IMC Networks Bluetooth Radio`). Stock `btusb.c` contains Realtek entries but
-was missing the RTL8822BE OEM ID table entries in this repo's target kernels.
+(`IMC Networks Bluetooth Radio`). Stock `btusb.c` contains many Realtek
+entries, but the RTL8822BE OEM ID table entries used by these laptops were
+missing from the target kernels.
 
 Without a matching ID:
 
-1. The generic USB Bluetooth class match is used and `BTUSB_REALTEK` is not
-   set.
+1. The generic USB Bluetooth class match is used and `BTUSB_REALTEK` is not set.
 2. `btrtl` firmware loading (`rtl_bt/rtl8822b_fw.bin` plus
    `rtl_bt/rtl8822b_config.bin`) never happens.
 3. The controller runs from ROM firmware.
@@ -100,54 +145,115 @@ Bluetooth: hci0: RTL: loading rtl_bt/rtl8822b_config.bin
 Bluetooth: hci0: RTL: fw version 0xab6b705c
 ```
 
-### 2. Why version `1.1` exists
+### 2. Why version `1.1` failed on `7.0.0-43`
 
 The original build script downloaded `drivers/bluetooth/*` from the moving
-`linux-7.0.y` stable branch. That is not the same thing as the Ubuntu HWE
-kernel source installed under `/lib/modules/<kver>/build`.
+`linux-7.0.y` stable branch. Version `1.1` changed this to select the exact
+Ubuntu HWE git ref implied by `/proc/version_signature`.
 
-Between the known-good `7.0.0-38` kernel and `7.0.0-43`, the distro Bluetooth
-sources changed significantly, including:
+That looked correct on paper, but the Ubuntu `7.0.0-43` `btusb.c` contains
+additional reset and remote-wakeup commits that are not in upstream
+`linux-7.0.y`, including `BTUSB_RESET`, `BTUSB_WAKEUP_BROKEN`, autosuspend
+balancing in the reset path, and a `btusb_suspend()` `-EBUSY` workaround.
 
-- `btusb` endpoint lookup was replaced with `usb_find_common_endpoints()`.
-- `btusb` began storing the matched `usb_device_id` in `btusb_data`.
-- `btusb` added reset tracking and changed autosuspend/remote-wakeup behavior.
-- `btusb` gained `BTUSB_BROKEN_EXT_SCAN` and quirk handling.
-- `btrtl` firmware-section parsing changed.
-- `hci_sync` and `hci_conn` connection/refcount/scan paths changed.
+On this adapter those changes were harmful. `1.1` initialized successfully and
+then dropped after a few minutes. A source diff between the stable branch and
+the Ubuntu tag made the difference visible:
 
-A `btusb.ko` compiled from a different point in that stream can load because
-the module `vermagic` matches the target kernel, but its logic no longer
-matches the `btrtl`, HCI core, and USB behavior of that kernel. The result can
-be a controller that initializes, works briefly, then drops off the USB bus.
+```text
+BTUSB_RESET
+BTUSB_WAKEUP_BROKEN
+btusb_suspend() -EBUSY wakeup handling
+usb_autopm_get_interface / usb_autopm_put_interface balancing
+```
 
-Version `1.1` fixes this class of failure by selecting Bluetooth source files
-from the exact Ubuntu HWE git ref implied by `/proc/version_signature`, with a
-fallback to the current distro branch when no exact applied tag exists. The
-chosen source base and ref are printed during build and stored in
-`.source-ref`.
+### 3. Why version `1.2` was not enough
 
-The generated `btusb.c` is ignored by git and must not be edited directly.
-Permanent fixes belong in `files/*.patch` plus build logic.
+Ubuntu `7.0.0-43` applies `BTUSB_WAKEUP_BROKEN` to two MediaTek IDs on Ryzen.
+The ASUS FX505DT is a Ryzen laptop and the RTL8822BE is a direct child of the
+xHCI root hub, so `1.2` applied the same quirk to the restored RTL8822BE OEM
+IDs and disabled USB wakeup capability for the device.
 
-### 3. Why version `1.2` exists
+This matched the observed suspend/resume enumeration failure but did **not**
+explain the normal-use disconnects. The adapter still dropped while the machine
+was awake, so the wakeup quirk was not the root cause.
 
-Live validation of `1.1` on `7.0.0-43-generic` showed a clean firmware load at
-boot, followed by `PM: suspend entry (deep)` and, on resume, repeated
-`usb 1-4: device descriptor read/64, error -71`, `device not accepting address`,
-and `unable to enumerate USB device`. The RTL8822BE Bluetooth USB device then no
-longer appeared in `lsusb`.
+### 4. Why version `1.3` was rejected
 
-Ubuntu `7.0.0-43` added a `BTUSB_WAKEUP_BROKEN` flag for adapters whose remote
-wakeup can leave the USB interface completely unresponsive until a power cycle,
-but upstream only applies it to two MediaTek IDs on Ryzen. The ASUS FX505DT is a
-Ryzen laptop and the RTL8822BE is a direct child of the xHCI root hub, so version
-`1.2` applies the same quirk to the restored RTL8822BE OEM IDs and disables USB
-wakeup capability for that device.
+`1.3` was built from the exact Ubuntu `applied/7.0.0-43.43_24.04.1` source with
+only the OEM ID patch and `enable_autosuspend=0`.
 
-This is a device-specific suspend/wakeup quirk, not a blanket autosuspend-only
-workaround. Bluetooth wake-from-suspend for this adapter is intentionally
-disabled because that wakeup path is the observed trigger.
+It compiled and loaded cleanly, and Realtek firmware initialization succeeded,
+but the USB device disappeared within roughly three minutes:
+
+```text
+Bluetooth: hci0: RTL: fw version 0xab6b705c
+usb 1-4: USB disconnect, device number 2
+usb 1-4: new full-speed USB device number 3 using xhci_hcd
+usb 1-4: device descriptor read/64, error -71
+```
+
+`1.3` was worse than the stable-source approach later used by `1.4` and was
+removed from DKMS. It was never committed.
+
+### 5. Why version `1.4` is better
+
+`1.4` goes back to the upstream `linux-7.0.y` Bluetooth source that `1.0` used,
+then restores only the OEM USB IDs. It also installs
+`options btusb enable_autosuspend=0`.
+
+On `7.0.0-43-generic` this produced the longest run observed for that kernel,
+roughly 20-34 minutes instead of 3 minutes, before a possible reset. The
+resulting module was:
+
+```text
+vermagic: 7.0.0-43-generic
+srcversion: 3F30B743BB862902A69938C
+```
+
+The improvement confirms that the Ubuntu-only reset/wakeup commits contribute
+to the failure. It also shows they are not the whole story.
+
+### 6. Remaining coexistence/power-management instability
+
+After `1.4` was installed, the adapter still reset after longer use. One reset
+was preceded by a Wi-Fi coexistence timeout:
+
+```text
+rtw88_8822be 0000:04:00.0: coex request time out
+usb 1-4: USB disconnect, device number 2
+```
+
+The Wi-Fi half also logged:
+
+```text
+rtw88_8822be 0000:04:00.0: firmware failed to leave lps state
+```
+
+These messages point at power management and Wi-Fi/Bluetooth coexistence on the
+shared RTL8822B radio. Optional mitigations are provided in
+[Stability mitigations](#stability-mitigations). In testing they reduced
+symptoms but did not fully prevent a later reset, so treat them as partial.
+
+### 7. Login page and rfkill soft block
+
+After a reboot the USB device can be present while BlueZ cannot power the
+controller:
+
+```text
+1: hci0: Bluetooth
+    Soft blocked: yes
+    Hard blocked: no
+```
+
+`bluetoothctl power on` fails until the block is cleared:
+
+```bash
+sudo rfkill unblock bluetooth
+bluetoothctl power on
+```
+
+Always check this before concluding that a kernel update broke the driver again.
 
 ---
 
@@ -211,36 +317,32 @@ What the script does:
 
 1. Detects the running kernel with `uname -r`.
 2. Asks the kernel build tree for the exact kernel release.
-3. Selects Bluetooth source:
-   - explicit `BTUSB_SOURCE_REF`/`BTUSB_SOURCE_BASE` if supplied;
-   - exact Ubuntu applied tag derived from `/proc/version_signature`;
-   - current Ubuntu `noble-security`/`noble-updates` applied branch;
-   - upstream `linux-7.0.y` only as a non-Ubuntu fallback.
-4. Downloads `btusb.c`, `btintel.h`, `btbcm.h`, `btrtl.h`, and `btmtk.h`.
-5. Applies `files/rtl8822be-oem-ids.patch` when the IDs are missing.
-6. Builds and installs to
+3. Downloads `btusb.c`, `btintel.h`, `btbcm.h`, `btrtl.h`, and `btmtk.h` from
+   the upstream `linux-<maj>.<min>.y` stable branch.
+4. Applies `files/rtl8822be-oem-ids.patch` when the IDs are missing.
+5. Builds and installs to
    `/lib/modules/<kver>/updates/btusb-rtl8822be-fix/` without replacing the
    distro module.
+6. Installs `files/btusb-autosuspend.conf` as
+   `/etc/modprobe.d/btusb.conf` to disable `btusb` autosuspend.
 7. Reloads `btusb` and restarts `bluetooth.service`.
-8. With `--dkms`, registers `btusb-rtl8822be-fix/1.1`.
+8. With `--dkms`, registers `btusb-rtl8822be-fix/1.4`.
 
 Manual build:
 
 ```bash
 make KVER=$(uname -r)
 sudo install -Dm644 btusb.ko "/lib/modules/$(uname -r)/updates/btusb-rtl8822be-fix/btusb.ko"
+sudo install -Dm644 files/btusb-autosuspend.conf /etc/modprobe.d/btusb.conf
 sudo depmod -a $(uname -r)
-sudo systemctl stop bluetooth && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl start bluetooth
+sudo systemctl stop bluetooth
+sudo modprobe -r btusb
+sudo modprobe btusb
+sudo systemctl start bluetooth
 ```
 
-To force an exact source ref:
-
-```bash
-make clean
-make KVER=$(uname -r) \
-  BTUSB_SOURCE_REF="refs/tags/applied/7.0.0-38.38_24.04.4"
-sudo ./install.sh --dkms
-```
+After the first install, a reboot is recommended so the module and modprobe
+configuration are applied from a clean state.
 
 ---
 
@@ -249,10 +351,12 @@ sudo ./install.sh --dkms
 ```bash
 uname -r
 modinfo btusb | grep -E '^(filename|version|vermagic):'
-cat .source-ref
 sudo dmesg | grep 'hci0: RTL:'
+rfkill list
+sudo rfkill unblock bluetooth
+bluetoothctl power on
 bluetoothctl show
-bluetoothctl scan on
+bluetoothctl devices Connected
 ```
 
 Healthy firmware output:
@@ -264,8 +368,25 @@ hci0: RTL: loading rtl_bt/rtl8822b_config.bin
 hci0: RTL: fw version 0xab6b705c
 ```
 
-After install, confirm the adapter remains present for at least several
-minutes with a device connected:
+Confirm the module is the DKMS build:
+
+```bash
+dkms status | grep btusb-rtl8822be-fix
+modinfo -F filename btusb
+cat /sys/module/btusb/parameters/enable_autosuspend
+cat /sys/module/btusb/srcversion
+```
+
+Expected for the validated `7.0.0-43` build:
+
+```text
+btusb-rtl8822be-fix/1.4, 7.0.0-43-generic, x86_64: installed
+/lib/modules/7.0.0-43-generic/updates/dkms/btusb.ko.zst
+N
+3F30B743BB862902A69938C
+```
+
+Monitor stability with a device connected:
 
 ```bash
 watch -n 2 'bluetoothctl show; lsusb -d 13d3:3537'
@@ -274,29 +395,118 @@ sudo journalctl -k -f
 
 ---
 
+## Stability mitigations
+
+These are optional and only apply to the RTL8822BE combo radio. They target
+Wi-Fi/Bluetooth coexistence and power management, not the USB ID bug.
+
+### Automated
+
+```bash
+sudo ./scripts/stabilize-bt.sh
+sudo ./scripts/disable-wifi-powersave.sh
+sudo reboot
+```
+
+`scripts/stabilize-bt.sh`:
+
+- writes `/etc/modprobe.d/rtw88.conf` with
+  `options rtw88_core disable_lps_deep=Y` and
+  `options rtw88_pci disable_aspm=Y`;
+- adds `usbcore.autosuspend=-1 pcie_aspm=off` to the GRUB command line;
+- sets `power/control` to `off` for the BT xHCI controller and Wi-Fi PCI
+  device.
+
+`scripts/disable-wifi-powersave.sh`:
+
+- writes
+  `/etc/NetworkManager/conf.d/99-bluetooth-stability.conf` with
+  `wifi.powersave=2`;
+- restarts NetworkManager;
+- runs `iw dev <iface> set power_save off` when `iw` is available.
+
+### Manual
+
+Disable `btusb` autosuspend only as an additional diagnostic or mitigation:
+
+```bash
+echo 'options btusb enable_autosuspend=0' | sudo tee /etc/modprobe.d/btusb.conf
+sudo update-initramfs -u
+```
+
+Check Wi-Fi power saving:
+
+```bash
+iw dev wlp4s0 get power_save
+nmcli -f 802-11-wireless.powersave connection show
+```
+
+Check the current power-management state:
+
+```bash
+cat /proc/cmdline
+cat /sys/module/usbcore/parameters/autosuspend
+cat /sys/module/rtw88_core/parameters/disable_lps_deep
+cat /sys/module/rtw88_pci/parameters/disable_aspm
+cat /sys/bus/pci/devices/0000:05:00.3/power/control
+cat /sys/bus/pci/devices/0000:04:00.0/power/control
+```
+
+The PCI addresses above are from the test machine. Use `readlink -f
+/sys/class/bluetooth/hci0/device` and the rtw88 netdev path on other systems.
+
+---
+
+## Known limitations
+
+- `1.4` is the best build found for `7.0.0-43-generic`, but it does not
+  guarantee an indefinite connection. The adapter can still reset after
+  20-40 minutes or after suspend/resume.
+- The remaining failure is consistent with a low-level RTL8822B firmware,
+  xHCI, or Wi-Fi/Bluetooth coexistence problem. An out-of-tree `btusb` module
+  cannot replace `btrtl`, the HCI core, `rtw88`, or the xHCI driver.
+- The power-management mitigations in `scripts/` reduced the symptoms on the
+  test machine but did not eliminate the reset in every session.
+- The most reliable configuration observed is `7.0.0-38-generic` with DKMS
+  `1.0`. Keep that kernel installed if long uninterrupted Bluetooth sessions
+  matter.
+- Bluetooth wake-from-suspend is not reliable on this adapter. Do not expect a
+  paired keyboard to wake the laptop from S3.
+- The build downloads the tip of `linux-<maj>.<min>.y`, not a pinned commit.
+  DKMS rebuilds after a kernel update can therefore pick up newer stable
+  source. If reproducibility matters, mirror the five `drivers/bluetooth`
+  files and pin them locally.
+
+If a new kernel makes Bluetooth fail again, do not assume the ID patch broke.
+Capture logs and follow the regression playbook.
+
+---
+
 ## Future regression playbook
 
-Use this when a later kernel update makes Bluetooth fail again.
-
 ### Step 1: identify the failure class
-
-Run:
 
 ```bash
 uname -r
 lsusb -d 13d3:3537
 sudo dmesg | grep -iE 'hci0|btusb|usb 1-[0-9]+: USB disconnect|Resetting usb device'
 modinfo btusb | grep -E '^(filename|version|vermagic):'
+rfkill list
+bluetoothctl show
+bluetoothctl devices Connected
 ```
 
 - No `RTL:` lines and `Opcode 0x0c77 failed: -56`: missing USB ID path.
-- `RTL: fw version 0xab6b705c` followed by `USB disconnect` or
-  `download fw command failed`: post-init regression/source mismatch path.
+- `RTL: fw version 0xab6b705c` followed by `USB disconnect`,
+  `command tx timeout`, `Resetting usb device`, or `download fw command
+  failed`: post-init reset/HCI/USB regression.
+- `hci0: Soft blocked: yes` with the adapter present in `lsusb`: rfkill/BlueZ
+  state; unblock and power on before blaming the driver.
+- `rtw88_8822be ... coex request time out` or
+  `firmware failed to leave lps state`: Wi-Fi/Bluetooth coexistence or power
+  management; try the stability mitigations and test with Wi-Fi disabled.
 
 ### Step 2: capture evidence
-
-Boot the last known-good kernel and the new kernel, power-cycle the adapter,
-and capture logs on both:
 
 ```bash
 journalctl -b -k > ~/bt-$(uname -r).log
@@ -314,46 +524,37 @@ Look for:
 - `failed to resubmit`
 - `USB disconnect`
 
-Record the exact command line and data from:
+Record:
 
 ```bash
-cat /proc/version_signature
-cat .source-ref
+cat /proc/version
+cat /proc/version_signature 2>/dev/null || true
+cat /proc/cmdline
+dkms status | grep btusb-rtl8822be-fix
+modinfo btusb | grep -E '^(filename|version|vermagic):'
 ```
 
-`.source-ref` exists in the DKMS build directory under
-`/var/lib/dkms/btusb-rtl8822be-fix/<version>/build/.source-ref`.
+### Step 3: confirm the build is using the intended source
 
-### Step 3: check whether the build used the right source
-
-Rebuild verbosely:
+`1.4` downloads from the stable branch matching the running kernel series:
 
 ```bash
 make clean
 make KVER=$(uname -r) prepare
-cat .source-ref
+grep -n 'USB_DEVICE(0x13d3, 0x3537)' btusb.c
 ```
 
-The ref should match the running kernel version from
-`/proc/version_signature`. If it falls back to a branch such as
-`applied/ubuntu/noble-security`, verify that branch actually points to the
-running kernel. If not, set `BTUSB_SOURCE_REF` explicitly to the exact applied
-tag from:
+If the OEM IDs are already present, the ID patch is skipped. If the grep fails,
+the patch did not apply and the build must not be installed.
 
-```text
-https://git.launchpad.net/ubuntu/+source/linux-hwe-7.0
-```
+### Step 4: compare good and bad kernel sources
 
-Do not trust a build whose source ref is merely `linux-7.0.y` on an Ubuntu
-HWE kernel.
-
-### Step 4: diff the good and bad kernel sources
-
-Use the Ubuntu package changelog and git refs:
+Useful references:
 
 ```text
 https://launchpad.net/ubuntu/+source/linux-hwe-7.0/+changelog
 https://git.launchpad.net/ubuntu/+source/linux-hwe-7.0
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
 ```
 
 Compare at least:
@@ -369,36 +570,41 @@ include/net/bluetooth/hci.h
 include/net/bluetooth/hci_core.h
 ```
 
-Focus on Realtek setup, USB reset/autosuspend, endpoint lookup, scan quirks,
-and HCI initialization. The same adapter ID and firmware can behave differently
-if any of those changed.
+On this hardware, the Ubuntu-only `btusb` reset/wakeup changes are a known
+suspect. Do not assume that a newer distro source is automatically better for
+this adapter.
 
-### Step 5: implement the permanent fix in this repo
+### Step 5: implement a permanent fix
 
 - Put source changes in a new file under `files/`, not in generated `btusb.c`.
-- Add the patch to the `$(STAMP)` dependencies in `Makefile`.
+- Add the patch to the `$(STAMP)` dependencies and the `patch` sequence in the
+  `Makefile`.
 - If a new USB ID is needed, extend `files/rtl8822be-oem-ids.patch`.
-- Bump `DKMSVER` in `install.sh` and `PACKAGE_VERSION` in `dkms.conf`.
+- Bump `DKMSVER` in `install.sh` and `uninstall.sh` and `PACKAGE_VERSION` in
+  `dkms.conf`.
 - Keep the previous DKMS version installed until the new one is validated.
+- Update `CHANGELOG.md`, the README status table, and `BUG_REPORT.md`.
 
-If the regression is in `btrtl.c`, `hci_core.c`, `hci_sync.c`, or
-`hci_conn.c`, this out-of-tree `btusb` module cannot replace those
-in-kernel files. In that case the correct fix is a distro/upstream kernel
-patch or a targeted quirk applied from `btusb_probe()` only if the kernel API
-allows it safely.
+If the regression is in `btrtl.c`, `hci_core.c`, `hci_sync.c`, `hci_conn.c`, or
+`rtw88`, this out-of-tree `btusb` module cannot replace those in-kernel files.
+The correct fix is then a distro/upstream kernel patch or a targeted quirk
+applied from `btusb_probe()` only when the API allows it safely.
 
 ### Step 6: validate
 
 ```bash
 bash -n install.sh
+bash -n uninstall.sh
+bash -n scripts/stabilize-bt.sh
+bash -n scripts/disable-wifi-powersave.sh
 make clean
 make KVER=$(uname -r)
 sudo ./install.sh --dkms
 sudo modinfo btusb | grep -E '^(filename|version):'
 ```
 
-Then reboot into the affected kernel, power-cycle the adapter, connect a
-Bluetooth device, and watch for at least 15 minutes:
+Then reboot, clear rfkill, connect a keyboard/mouse, and watch for at least 45
+minutes:
 
 ```bash
 sudo journalctl -k -f
@@ -411,12 +617,15 @@ Acceptance criteria:
 - no `usb 1-x: USB disconnect` after firmware load
 - no `Read reg16 failed`
 - no `download fw command failed (-71)`
-- `bluetoothctl show` continues to report a controller
+- no `command tx timeout` or `Resetting usb device`
+- `rfkill list` shows `hci0` unblocked
+- `bluetoothctl show` continues to report `Powered: yes`
+- paired keyboard/mouse reconnect and remain connected
 
 ### Step 7: report upstream if needed
 
-If the exact-source build still fails, attach both good/bad logs, the
-`lsusb -v -d 13d3:3537` output, `/proc/version_signature`, `.source-ref`, and
+If the exact-source build still fails, attach good/bad logs, `lsusb -v -d
+13d3:3537`, `/proc/version_signature`, `/proc/cmdline`, module provenance, and
 the source diff summary. Useful references:
 
 ```text
@@ -425,27 +634,29 @@ https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2167211
 https://bugzilla.kernel.org/enter_bug.cgi?product=Drivers
 ```
 
-Similar Realtek reports exist for RTL8761BU reset loops; do not assume they are
-the same bug, but they are useful examples of how to capture evidence.
+Similar Realtek reports exist for RTL8761BU reset loops. They are useful
+examples of how to capture evidence, but do not assume they are the same bug.
 
 ---
 
 ## Temporary mitigation
 
-Before a permanent patch is ready:
+When Bluetooth has already dropped and you need it back without rebooting:
 
-1. Boot the last known-good kernel.
-2. Power-cycle the laptop or the USB port; the adapter may be wedged.
-3. Try a different USB port if available.
-4. Disable autosuspend only as a diagnostic, not as the primary fix:
+1. Check `rfkill list`. If `hci0` is soft-blocked, run
+   `sudo rfkill unblock bluetooth` and `bluetoothctl power on`.
+2. Reconnect the HID device from `bluetoothctl`:
+   ```bash
+   bluetoothctl devices
+   bluetoothctl connect <MAC>
+   ```
+3. If the adapter is gone from `lsusb`, power-cycle the laptop or the USB port.
+4. Boot the last known-good kernel (`7.0.0-38` with `1.0`) for long sessions.
+5. Disable autosuspend and Wi-Fi power saving as described above, then reboot.
 
-```bash
-echo 'options btusb enable_autosuspend=0' | sudo tee /etc/modprobe.d/btusb-no-autosuspend.conf
-sudo update-initramfs -u
-```
-
-Remove that file after testing if it does not help. Similar Realtek reset-loop
-reports have shown autosuspend is not always the cause.
+Do not change `/etc/bluetooth` timeout values to work around this. The
+`IdleTimeout`, supervision, page, and auto-connect settings were checked and
+were not causal.
 
 ---
 
@@ -455,21 +666,39 @@ reports have shown autosuspend is not always the cause.
 sudo ./uninstall.sh
 ```
 
-If DKMS `1.1` regresses and `1.0` is still registered:
+The script removes DKMS `1.4`, the managed `/etc/modprobe.d/btusb.conf`, and
+reloads the distro `btusb`. It does not remove the optional rtw88/NetworkManager
+mitigation files; remove those manually if desired:
 
 ```bash
-sudo dkms remove btusb-rtl8822be-fix/1.1 --all
+sudo rm -f /etc/modprobe.d/rtw88.conf
+sudo rm -f /etc/NetworkManager/conf.d/99-bluetooth-stability.conf
+sudo update-grub
+sudo systemctl restart NetworkManager
+```
+
+If `1.4` regresses and an older build is still registered:
+
+```bash
+dkms status | grep btusb-rtl8822be-fix
+sudo dkms remove btusb-rtl8822be-fix/1.4 --all
 sudo dkms install btusb-rtl8822be-fix/1.0 --all
 sudo depmod -a
 sudo modprobe -r btusb && sudo modprobe btusb
 ```
 
-The backup branch `backup/7.0.0-43-generic` points to the pre-`1.1` commit for
-local recovery.
+Use `1.0` for `7.0.0-30/34/38` if that is the last known-good build for your
+kernel. The backup branch `backup/7.0.0-43-generic` points to the pre-`1.1`
+commit for local recovery.
+
+If `sudo modprobe -r btusb` hangs, inspect the process state with `ps`. A
+process in `D` state cannot be killed with `kill -9`; reboot to clear the stuck
+unload instead of retrying `modprobe` repeatedly.
 
 ---
 
 ## License
 
-The patched source is derived from the Linux kernel (`drivers/bluetooth/btusb.c`),
-licensed under GPL-2.0-only. See [LICENSE](LICENSE).
+The patched source is derived from the Linux kernel
+(`drivers/bluetooth/btusb.c`), licensed under GPL-2.0-only. See
+[LICENSE](LICENSE).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# install.sh — rebuild the kernel btusb driver with the RTL8822BE OEM USB IDs
+# install.sh - rebuild the kernel btusb driver with the RTL8822BE OEM USB IDs
 # restored (ASUS FX505DT / FX705DT and other Realtek 8822BE combo cards whose
 # Bluetooth half is missing from the upstream btusb ID table).
 #
@@ -13,8 +13,9 @@ set -euo pipefail
 KVER="$(uname -r)"
 KDIR="/lib/modules/${KVER}/build"
 MODSRC="/lib/modules/${KVER}/updates/btusb-rtl8822be-fix"
+MODCONF="/etc/modprobe.d/btusb.conf"
 DKMSNAME="btusb-rtl8822be-fix"
-DKMSVER="1.2"
+DKMSVER="1.4"
 
 msg()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*"; }
@@ -48,6 +49,14 @@ msg "Installing module to ${MODSRC}"
 install -Dm644 btusb.ko "${MODSRC}/btusb.ko"
 depmod -a "${KVER}"
 
+msg "Installing btusb autosuspend override"
+if [ -f "${MODCONF}" ] && ! grep -q 'Managed by btusb-rtl8822be-fix' "${MODCONF}"; then
+    backup="${MODCONF}.bak.$(date +%Y%m%d%H%M%S)"
+    cp -a "${MODCONF}" "${backup}"
+    warn "existing ${MODCONF} backed up to ${backup}"
+fi
+install -Dm644 files/btusb-autosuspend.conf "${MODCONF}"
+
 msg "Reloading Bluetooth stack"
 systemctl stop bluetooth 2>/dev/null || true
 rfkill unblock bluetooth 2>/dev/null || true
@@ -61,7 +70,7 @@ if grep -qi 'RTL:' <<< "$(dmesg | tail -50)" ; then
     msg "Success! Realtek firmware download detected:"
     dmesg | grep 'hci0: RTL:' | tail -5 || true
 else
-    warn "no btrtl messages yet — check 'sudo dmesg | grep hci0' and try:"
+    warn "no btrtl messages yet - check 'sudo dmesg | grep hci0' and try:"
     warn "  rfkill unblock bluetooth && bluetoothctl power on"
 fi
 
@@ -79,7 +88,7 @@ if [ "${1:-}" = "--dkms" ]; then
     dkms install  -m "$DKMSNAME" -v "$DKMSVER" -k "$KVER" --force
     modprobe -r btusb 2>/dev/null || true
     modprobe btusb
-    msg "DKMS registered — the fix will rebuild automatically on kernel updates."
+    msg "DKMS registered - the fix will rebuild automatically on kernel updates."
 fi
 
 msg "Done. If the adapter still shows DOWN, run: rfkill unblock bluetooth"
