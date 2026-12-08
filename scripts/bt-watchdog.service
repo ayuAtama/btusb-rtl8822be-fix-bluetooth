@@ -1,0 +1,12 @@
+[Unit]
+Description=Check and recover the RTL8822BE Bluetooth controller
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bt-watchdog
+TimeoutStartSec=180
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

@@ -14,27 +14,31 @@ off the USB bus.
 
 ## Current status
 
-| Version | Source used | Result on `7.0.0-43-generic` |
-| ------- | ----------- | ---------------------------- |
+| Version | Source used | Result on `7.0.0-43` / `7.0.0-44` |
+| ------- | ----------- | ---------------------------------- |
 | `1.0` | upstream `linux-<maj>.<min>.y` | works on `7.0.0-30/34/38`; drops on `7.0.0-43` |
 | `1.1` | exact Ubuntu HWE ref / fallback branch | drops after a few minutes |
 | `1.2` | `1.1` + Ryzen wakeup quirk | still drops during normal use |
 | `1.3` | exact Ubuntu `7.0.0-43` source | firmware loads, drops in about 3 minutes; rejected |
-| `1.4` | upstream `linux-7.0.y` + OEM IDs | best 43 result, about 20-34 minutes before a possible reset |
+| `1.4` | upstream `linux-7.0.y` + OEM IDs | best 43 result, about 20-34 minutes; still resets on 44 (about 4 minutes in the 2026-12-08 boot) |
 
-`1.4` is the latest version and is the recommended build for `7.0.0-43`.
-It is an improvement, not a complete cure. On the test machine the adapter still
-eventually reset, sometimes preceded by:
+`1.4` is the latest version and is the recommended build for `7.0.0-43` and
+`7.0.0-44`. It is an improvement, not a complete cure. On the test machine the
+adapter still eventually reset, sometimes preceded by:
 
 ```text
 rtw88_8822be 0000:04:00.0: coex request time out
 usb 1-4: USB disconnect, device number N
 ```
 
+On `7.0.0-44`, recovery without rebooting was verified: an xHCI PCI reset alone
+did not bring the device back, but xHCI unbind/bind did. The watchdog in
+`scripts/` automates that recovery.
+
 If you need a machine that stays connected for hours, the most reliable
 configuration found so far is the last known-good kernel (`7.0.0-38-generic`)
-with `1.0`. If you must stay on `7.0.0-43`, install `1.4` and optionally apply
-the power-management mitigations in this repo.
+with `1.0`. If you must stay on `7.0.0-43` or `7.0.0-44`, install `1.4`, apply
+the power-management mitigations, and install the recovery watchdog.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
@@ -459,9 +463,11 @@ The PCI addresses above are from the test machine. Use `readlink -f
 
 ## Known limitations
 
-- `1.4` is the best build found for `7.0.0-43-generic`, but it does not
-  guarantee an indefinite connection. The adapter can still reset after
-  20-40 minutes or after suspend/resume.
+- `1.4` is the best build found for `7.0.0-43`/`7.0.0-44`, but it does not
+  guarantee an indefinite connection. The adapter can still reset after a few
+  minutes on `7.0.0-44` or roughly 20-80 minutes on `7.0.0-43`, even with all
+  power-management mitigations applied. The longest validated `43` run failed
+  after about 78 minutes.
 - The remaining failure is consistent with a low-level RTL8822B firmware,
   xHCI, or Wi-Fi/Bluetooth coexistence problem. An out-of-tree `btusb` module
   cannot replace `btrtl`, the HCI core, `rtw88`, or the xHCI driver.
@@ -597,6 +603,9 @@ bash -n install.sh
 bash -n uninstall.sh
 bash -n scripts/stabilize-bt.sh
 bash -n scripts/disable-wifi-powersave.sh
+bash -n scripts/recover-bt.sh
+bash -n scripts/bt-watchdog.sh
+bash -n scripts/install-bt-watchdog.sh
 make clean
 make KVER=$(uname -r)
 sudo ./install.sh --dkms
@@ -641,6 +650,81 @@ examples of how to capture evidence, but do not assume they are the same bug.
 
 ## Temporary mitigation
 
+### Recover a wedged controller without rebooting
+
+When `lsusb` still shows `13d3:3537` but `bluetoothctl show` reports
+`No default controller available` or the HCI device is stuck at
+`BD Address: 00:00:00:00:00:00`, the firmware/HCI is wedged. The kernel's own
+USB reset is not enough on this adapter because the chip re-enumerates without
+a working firmware session.
+
+`scripts/recover-bt.sh` finds the RTL8822BE USB device, stops Bluetooth,
+unbinds `btusb`, power-cycles the USB port, resets the parent xHCI PCI function,
+then restarts Bluetooth and clears rfkill:
+
+```bash
+sudo ./scripts/recover-bt.sh
+```
+
+If the adapter has already vanished from `lsusb`, the script still resets the
+parent xHCI controller and waits for the device to reappear. The parent xHCI
+function is detected automatically. On the validated ASUS FX505DT it is
+`0000:05:00.3`, which serves only the Bluetooth radio, so resetting it does not
+disturb the webcam or audio controller. To force a specific controller:
+
+```bash
+sudo ./scripts/recover-bt.sh 0000:05:00.3
+```
+
+If the script times out or reports that the controller is still not powered,
+reboot; if a warm reboot does not help, do a cold boot.
+
+### Automatic recovery watchdog
+
+Install a systemd timer that checks the adapter every 30 seconds and runs the
+recovery script automatically when it has actually failed:
+
+```bash
+sudo ./scripts/install-bt-watchdog.sh
+```
+
+The watchdog recovers when:
+
+- `13d3:3537` is absent from USB and was enumerated earlier in this boot;
+- the USB device is present but has no matching HCI device;
+- the HCI device exists but its BD address is `00:00:00:00:00:00`.
+
+A controller with a valid BD address is considered healthy even when Bluetooth
+is powered off, so the watchdog does not override an intentional
+`bluetoothctl power off` or `rfkill` block. Recovery attempts have a five-minute
+cooldown.
+
+Inspect it with:
+
+```bash
+/usr/local/sbin/bt-watchdog --check
+journalctl -u bt-watchdog.service -b
+systemctl list-timers bt-watchdog.timer
+```
+
+Remove it with:
+
+```bash
+sudo systemctl disable --now bt-watchdog.timer
+sudo rm -f /etc/systemd/system/bt-watchdog.service \
+           /etc/systemd/system/bt-watchdog.timer \
+           /usr/local/sbin/bt-watchdog \
+           /usr/local/sbin/recover-bt
+sudo systemctl daemon-reload
+```
+
+When the device has vanished, the watchdog derives the parent xHCI from USB bus
+1. On the validated ASUS FX505DT, bus 1 contains only the Bluetooth radio. On
+different hardware, confirm that bus 1 has no other devices before using the
+watchdog, or call `recover-bt` manually with the correct PCI address.
+
+### Manual steps
+
 When Bluetooth has already dropped and you need it back without rebooting:
 
 1. Check `rfkill list`. If `hci0` is soft-blocked, run
@@ -650,9 +734,11 @@ When Bluetooth has already dropped and you need it back without rebooting:
    bluetoothctl devices
    bluetoothctl connect <MAC>
    ```
-3. If the adapter is gone from `lsusb`, power-cycle the laptop or the USB port.
-4. Boot the last known-good kernel (`7.0.0-38` with `1.0`) for long sessions.
-5. Disable autosuspend and Wi-Fi power saving as described above, then reboot.
+3. If the adapter is still present in `lsusb`, try
+   `sudo ./scripts/recover-bt.sh`.
+4. If the adapter is gone from `lsusb`, power-cycle the laptop or the USB port.
+5. Boot the last known-good kernel (`7.0.0-38` with `1.0`) for long sessions.
+6. Disable autosuspend and Wi-Fi power saving as described above, then reboot.
 
 Do not change `/etc/bluetooth` timeout values to work around this. The
 `IdleTimeout`, supervision, page, and auto-connect settings were checked and

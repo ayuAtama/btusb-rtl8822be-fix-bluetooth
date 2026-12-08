@@ -3,6 +3,17 @@
 All notable changes to this out-of-tree `btusb` fix. The project uses a simple
 integer-minor version scheme.
 
+## Unreleased
+
+- Added `scripts/recover-bt.sh` to recover a wedged RTL8822BE controller without
+  rebooting by power-cycling its USB port and parent xHCI function.
+- Added a systemd watchdog (`scripts/install-bt-watchdog.sh`) that detects a
+  missing USB device or zero HCI address and runs the recovery automatically.
+- Documented that the longest `1.4` run on `7.0.0-43-generic` still failed after
+  about 78 minutes with all power-management mitigations applied.
+- Verified non-reboot recovery on `7.0.0-44-generic`: an xHCI reset did not
+  restore enumeration, but xHCI unbind/bind did.
+
 ## 1.4 - 2026-11-30
 
 - Rebuilt the driver from the upstream `linux-7.0.y` stable source instead of
