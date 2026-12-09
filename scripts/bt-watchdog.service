@@ -6,7 +6,7 @@ Wants=bluetooth.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/bt-watchdog
-TimeoutStartSec=180
+TimeoutStartSec=300
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

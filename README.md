@@ -659,8 +659,10 @@ USB reset is not enough on this adapter because the chip re-enumerates without
 a working firmware session.
 
 `scripts/recover-bt.sh` finds the RTL8822BE USB device, stops Bluetooth,
-unbinds `btusb`, power-cycles the USB port, resets the parent xHCI PCI function,
-then restarts Bluetooth and clears rfkill:
+unbinds `btusb`, resets the parent xHCI PCI function, then unbinds and rebinds
+the xHCI controller to force a clean USB enumeration. It restarts Bluetooth,
+clears rfkill, waits for the controller to stabilize, and verifies the HCI
+address before reporting success.
 
 ```bash
 sudo ./scripts/recover-bt.sh
@@ -676,7 +678,7 @@ disturb the webcam or audio controller. To force a specific controller:
 sudo ./scripts/recover-bt.sh 0000:05:00.3
 ```
 
-If the script times out or reports that the controller is still not powered,
+If the script times out or reports that the controller is still not healthy,
 reboot; if a warm reboot does not help, do a cold boot.
 
 ### Automatic recovery watchdog
@@ -696,7 +698,7 @@ The watchdog recovers when:
 
 A controller with a valid BD address is considered healthy even when Bluetooth
 is powered off, so the watchdog does not override an intentional
-`bluetoothctl power off` or `rfkill` block. Recovery attempts have a five-minute
+`bluetoothctl power off` or `rfkill` block. Recovery attempts have a 60-second
 cooldown.
 
 Inspect it with:

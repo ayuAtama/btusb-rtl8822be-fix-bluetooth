@@ -6,8 +6,8 @@
 # The BT radio sits alone on xHCI PCI function 0000:05:00.3 in the tested
 # ASUS FX505DT. When its firmware hangs, btusb's USB reset is not enough: the
 # chip re-enumerates but btrtl cannot talk to it ("Read reg16 failed").
-# Resetting the xHCI function power-cycles the port and usually brings the
-# controller back.
+# Resetting and rebinding the xHCI function reinitializes the port and forces
+# a clean enumeration; this usually brings the controller back.
 #
 # Run as root. If the script cannot recover the adapter, reboot (a cold boot
 # is best if a warm reboot does not help).
@@ -60,6 +60,43 @@ find_bt_usb() {
     return 1
 }
 
+find_hci_for_usb() {
+    local usb="$1" hci dev
+    for hci in /sys/class/bluetooth/hci*; do
+        [ -e "$hci" ] || continue
+        dev="$(readlink -f "$hci/device" 2>/dev/null || true)"
+        case "$dev" in
+            */"$usb":*)
+                basename "$hci"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+hci_address() {
+    local hci="$1" bd=""
+    if command -v hciconfig >/dev/null 2>&1; then
+        bd="$(timeout 5 hciconfig "$hci" 2>/dev/null |
+              awk '/BD Address:/{print $3; exit}')"
+    else
+        bd="$(timeout 8 bluetoothctl show 2>/dev/null |
+              awk '/^Controller /{print $2; exit}')"
+    fi
+    printf '%s\n' "$bd"
+}
+
+bt_is_healthy() {
+    local usb hci bd
+    usb="$(find_bt_usb || true)"
+    [ -n "$usb" ] || return 1
+    hci="$(find_hci_for_usb "$usb" || true)"
+    [ -n "$hci" ] || return 1
+    bd="$(hci_address "$hci")"
+    [ -n "$bd" ] && [ "$bd" != "00:00:00:00:00:00" ]
+}
+
 BT_USB="$(find_bt_usb || true)"
 
 # Optional first argument: xHCI PCI address, e.g. 0000:05:00.3.
@@ -110,51 +147,33 @@ if [ -n "$BT_USB" ]; then
         write_attr "$name" /sys/bus/usb/drivers/btusb/unbind 10 || \
             warn "could not unbind ${name}"
     done
-
-    msg "Power-cycling USB port"
-    if [ -e "/sys/bus/usb/devices/${BT_USB}/authorized" ]; then
-        write_attr 0 "/sys/bus/usb/devices/${BT_USB}/authorized" 10 || \
-            warn "could not deauthorize ${BT_USB}"
-        sleep 2
-        write_attr 1 "/sys/bus/usb/devices/${BT_USB}/authorized" 10 || \
-            warn "could not reauthorize ${BT_USB}"
-        sleep 3
-    fi
 fi
 
 msg "Resetting xHCI controller ${XHCI_PCI}"
-if ! write_attr 1 "/sys/bus/pci/devices/${XHCI_PCI}/reset" 20; then
-    warn "PCI reset failed or timed out; trying unbind/bind"
-    write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/unbind 20 || true
-    sleep 3
-    write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/bind 20 || true
-fi
+write_attr 1 "/sys/bus/pci/devices/${XHCI_PCI}/reset" 20 || \
+    warn "PCI reset failed or timed out"
 
-if [ -z "$BT_USB" ]; then
-    msg "Waiting for the Bluetooth USB device to reappear"
-    for _ in $(seq 1 20); do
-        BT_USB="$(find_bt_usb || true)"
-        [ -n "$BT_USB" ] && break
-        sleep 1
-    done
-    if [ -n "$BT_USB" ]; then
-        msg "Bluetooth USB reappeared as ${BT_USB}"
-    else
-        warn "Bluetooth USB did not reappear; trying xHCI unbind/bind"
-        write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/unbind 20 || true
-        sleep 3
-        write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/bind 20 || true
-        for _ in $(seq 1 20); do
-            BT_USB="$(find_bt_usb || true)"
-            [ -n "$BT_USB" ] && break
-            sleep 1
-        done
-        if [ -n "$BT_USB" ]; then
-            msg "Bluetooth USB reappeared as ${BT_USB}"
-        else
-            warn "Bluetooth USB still absent after xHCI unbind/bind"
-        fi
-    fi
+# The PCI reset alone often leaves this Realtek firmware session dead. A full
+# xHCI unbind/bind reinitializes the controller and forces a clean USB
+# enumeration, which is the operation that actually restored the radio.
+sleep 3
+msg "Rebinding xHCI controller ${XHCI_PCI}"
+write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/unbind 20 || \
+    warn "xHCI unbind failed or timed out"
+sleep 3
+write_attr "${XHCI_PCI}" /sys/bus/pci/drivers/xhci_hcd/bind 20 || \
+    warn "xHCI bind failed or timed out"
+
+msg "Waiting for the Bluetooth USB device to reappear"
+for _ in $(seq 1 30); do
+    BT_USB="$(find_bt_usb || true)"
+    [ -n "$BT_USB" ] && break
+    sleep 1
+done
+if [ -n "$BT_USB" ]; then
+    msg "Bluetooth USB present as ${BT_USB}"
+else
+    warn "Bluetooth USB did not reappear"
 fi
 
 sleep 3
@@ -167,6 +186,10 @@ sleep 3
 timeout 15 bluetoothctl power on >/dev/null 2>&1 || true
 
 echo
+msg "Waiting for the controller to stabilize"
+sleep 10
+
+echo
 msg "Adapter state"
 lsusb -d "${BT_VENDOR}:${BT_PRODUCT}" 2>&1 || true
 hciconfig -a 2>&1 | sed -n '1,20p' || true
@@ -176,10 +199,10 @@ msg "Recent kernel messages"
 journalctl -k --since '-2 min' --no-pager 2>/dev/null | grep -iE "hci|btusb|usb ${BT_USB}|xhci" | tail -30 || true
 
 echo
-if timeout 10 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
-    msg "Recovered: controller is powered."
+if bt_is_healthy; then
+    msg "Recovered: HCI has a valid Bluetooth address."
 else
-    warn "Controller is still not powered."
+    warn "Controller is still not healthy."
     warn "Try: sudo systemctl restart bluetooth; sudo rfkill unblock bluetooth"
     warn "If that fails, reboot; if a warm reboot fails, do a cold boot."
     exit 1

@@ -6,9 +6,14 @@ integer-minor version scheme.
 ## Unreleased
 
 - Added `scripts/recover-bt.sh` to recover a wedged RTL8822BE controller without
-  rebooting by power-cycling its USB port and parent xHCI function.
+  rebooting by resetting the parent xHCI function and forcing a clean
+  unbind/bind enumeration.
 - Added a systemd watchdog (`scripts/install-bt-watchdog.sh`) that detects a
   missing USB device or zero HCI address and runs the recovery automatically.
+- Shortened the watchdog retry cooldown from five minutes to 60 seconds after a
+  recovery attempt that left the controller unstable for several minutes.
+- Removed the USB `authorized` toggle from recovery; it re-enumerated the device
+  before the xHCI reset and left the controller in a bad state.
 - Documented that the longest `1.4` run on `7.0.0-43-generic` still failed after
   about 78 minutes with all power-management mitigations applied.
 - Verified non-reboot recovery on `7.0.0-44-generic`: an xHCI reset did not
